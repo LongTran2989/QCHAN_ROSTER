@@ -151,22 +151,58 @@ function runUpdateACSchedules() {
       }
     }
 
+    // Personnel assignment: free text typed after the reg in the AC REG cell (column B), keyed by
+    // PJID in a spreadsheet-wide store so it survives redraws, renames and the move to a new
+    // month's sheet. Harvest what is on the sheet now, before the drawing area is cleared below.
+    var runTimestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
+    var runUser = Session.getActiveUser().getEmail();
+    var assignmentsSheet = ensureAssignmentsSheet(sp);
+    var storedAssignments = readAssignments(assignmentsSheet);
+    var regCellsByPjid = harvestRegCellsByPJID(currentSheet);
+    var assignmentsDirty = false;
+    var assignmentLogRows = [];
+
     // Build this run's snapshot rows (Normal + STO + Phase checks) for diffing/persistence.
     // FROM/TO here are the full Bangkok-corrected instants (pre month-clamping), so a
     // shift-only change is still detected even when it doesn't move the display day.
     var newSnapshotRows = filteredData.concat(filteredData_EA).map(function (row) {
       var info = shiftInfoByRow.get(row);
       var pjid = row[SCHEDULE_INDEX.PJID] + "";
+      var acReg = row[SCHEDULE_INDEX.AC_REG] + "";
+      var acCheck = row[SCHEDULE_INDEX.AC_CHECK] + "";
       var previous = previousByPjid[pjid];
+      var stored = storedAssignments[pjid];
+      var before = stored ? stored.assignee : (previous ? previous.assignedPerson : "");
+
+      var resolved = resolveAssignee({
+        cellText: regCellsByPjid[pjid],
+        drawnText: previous ? previous.regCellText : "",
+        drawnReg: previous ? previous.acReg : acReg,
+        stored: stored ? stored.assignee : undefined,
+        legacy: previous ? previous.assignedPerson : ""
+      });
+
+      if (resolved.edited) {
+        storedAssignments[pjid] = { assignee: resolved.assignee, acReg: acReg, updated: new Date(), sheet: currentSheet.getName() };
+        assignmentsDirty = true;
+        assignmentLogRows.push(buildAssignmentChangeLogRow(runTimestamp, runUser, currentSheet.getName(), pjid, acReg, acCheck, before, resolved.assignee));
+      } else if (!stored && resolved.assignee) {
+        // Sidebar-era name only in this sheet's snapshot: move it to the store so it carries over.
+        storedAssignments[pjid] = { assignee: resolved.assignee, acReg: acReg, updated: new Date(), sheet: currentSheet.getName() };
+        assignmentsDirty = true;
+      }
+
       return {
         pjid: pjid,
-        acReg: row[SCHEDULE_INDEX.AC_REG] + "",
-        acCheck: row[SCHEDULE_INDEX.AC_CHECK] + "",
+        acReg: acReg,
+        acCheck: acCheck,
         from: info.fromBangkok.getTime(),
         to: info.toBangkok.getTime(),
         station: row[SCHEDULE_INDEX.STATION] + "",
-        assignedPerson: previous ? previous.assignedPerson : "",
-        fromDayCol: row[SCHEDULE_INDEX.FROM]
+        assignedPerson: resolved.assignee,
+        fromDayCol: row[SCHEDULE_INDEX.FROM],
+        // Must match what drawChecksBlock writes into column B (compared on the next run).
+        regCellText: buildRegCellText(buildRegLabel(acReg, row[SCHEDULE_INDEX.TAT]), resolved.assignee)
       };
     });
 
@@ -330,12 +366,10 @@ function runUpdateACSchedules() {
     // Persist this run's state for next time's diff/highlight/assignment-restore.
     writeSnapshot(snapshotSheet, newSnapshotRows);
 
-    var changeLogRows = buildChangeLogRows(
-      diffResult,
-      Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm"),
-      Session.getActiveUser().getEmail(),
-      currentSheet.getName()
-    );
+    if (assignmentsDirty) writeAssignments(assignmentsSheet, storedAssignments);
+
+    var changeLogRows = buildChangeLogRows(diffResult, runTimestamp, runUser, currentSheet.getName())
+      .concat(assignmentLogRows);
     if (changeLogRows.length > 0) {
       var changeLogSheet = ensureChangeLogSheet(sp);
       appendChangeLogEntries(changeLogSheet, changeLogRows);
@@ -351,10 +385,10 @@ function drawChecksBlock(dataBlock, startRow, assignedPersonByPjid, highlightedP
     var pjid = dataBlock[i][SCHEDULE_INDEX.PJID] + "";
     var acReg = dataBlock[i][SCHEDULE_INDEX.AC_REG];
     var assignedPerson = assignedPersonByPjid[pjid] || "";
-    var shortName = assignedPerson ? toInitialsWithFirstName(assignedPerson) : "";
 
-    // AC Reg column: keeps the "NS" marker for 0.5-day TAT rows (Other short checks).
-    renderQueue.push({range: [startRow + i, CONFIG.ROSTER.LEFT_COL - 1], val: buildRegLabel(acReg, dataBlock[i][SCHEDULE_INDEX.TAT])});
+    // AC Reg column: the reg (with the "NS" marker for 0.5-day TAT rows) followed by the assignee
+    // free text the user types there. Same text as the snapshot's regCellText.
+    renderQueue.push({range: [startRow + i, CONFIG.ROSTER.LEFT_COL - 1], val: buildRegCellText(buildRegLabel(acReg, dataBlock[i][SCHEDULE_INDEX.TAT]), assignedPerson)});
 
     var isChk = (dataBlock[i][SCHEDULE_INDEX.PJID] + "").indexOf("CHK") !== -1;
 
@@ -370,8 +404,8 @@ function drawChecksBlock(dataBlock, startRow, assignedPersonByPjid, highlightedP
     }, CONFIG.COLORS);
     var barColor = style.barColor;
 
-    // Single-line label (assignee inline) so short-TAT rows keep the fixed row height.
-    var checkLabel = buildCheckLabel({acReg: acReg, acCheck: dataBlock[i][SCHEDULE_INDEX.AC_CHECK], isChk: isChk, shiftInfo: shiftInfo, assigneeShort: shortName});
+    // Single-line label so short-TAT rows keep the fixed row height. The assignee lives in the AC REG cell.
+    var checkLabel = buildCheckLabel({acReg: acReg, acCheck: dataBlock[i][SCHEDULE_INDEX.AC_CHECK], isChk: isChk, shiftInfo: shiftInfo});
     var checkNote = (dataBlock[i][SCHEDULE_INDEX.NOTE] ? dataBlock[i][SCHEDULE_INDEX.NOTE] + "\n\n" : "") + (shiftInfo ? buildShiftNote(shiftInfo) : "");
 
     // Font color comes from the label cell's final fill (night red or bar color), never red text.
@@ -420,7 +454,7 @@ function drawChecksBlock(dataBlock, startRow, assignedPersonByPjid, highlightedP
 }
 
 // Legacy assignment-DB helpers, ported from the live Apps Script project.
-// Not called by any current flow (updateACSchedules uses the snapshot sheet).
+// Not called by any current flow (assignments now live in the "_Assignments" sheet, see AssignmentManager.js).
 
 /**
  * Gets or creates the Assignments Database sheet.

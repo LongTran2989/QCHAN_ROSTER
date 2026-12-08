@@ -20,6 +20,8 @@ var DIFF_FIELDS = ["acReg", "acCheck", "from", "to", "station"];
  * @property {number} fromDayCol - clamped day-of-month used as the label cell's column
  *   offset this run (CONFIG.ROSTER.LEFT_COL - 1 + fromDayCol). Rendering detail only,
  *   never compared by diffWPLists.
+ * @property {string} regCellText - exact text written into the AC REG cell (column B) this run,
+ *   so the next run can tell whether the user typed/changed an assignee there. Never diffed.
  */
 
 /**
@@ -107,14 +109,14 @@ function buildChangeLogRows(diffResult, timestamp, user, sheetName) {
 }
 
 /**
- * A single "Assigned" change-log row for the sidebar's applyAssignment() flow.
+ * A single "Assigned" change-log row (assignee typed/changed/cleared in the AC REG cell).
  */
 function buildAssignmentChangeLogRow(timestamp, user, sheetName, pjid, acReg, acCheck, oldPerson, newPerson) {
   return [timestamp, user, sheetName, pjid, acReg, acCheck, "Assigned", "assignedPerson", oldPerson || "", newPerson || ""];
 }
 
 var CHANGE_LOG_HEADER = ["Timestamp", "User", "Sheet", "PJID", "AC Reg", "AC Check", "Change Type", "Field", "Old Value", "New Value"];
-var SNAPSHOT_HEADER = ["PJID", "AC Reg", "AC Check", "From", "To", "Station", "AssignedPerson", "FromDayCol"];
+var SNAPSHOT_HEADER = ["PJID", "AC Reg", "AC Check", "From", "To", "Station", "AssignedPerson", "FromDayCol", "RegCellText"];
 
 // --- Sheets-facing I/O below this point ---
 
@@ -161,7 +163,8 @@ function readSnapshot(snapshotSheet) {
       to: Number(v[4]),
       station: v[5] + "",
       assignedPerson: v[6] + "",
-      fromDayCol: Number(v[7])
+      fromDayCol: Number(v[7]),
+      regCellText: v[8] + "" // "" on snapshots written before this column existed
     });
   }
   return rows;
@@ -177,10 +180,12 @@ function writeSnapshot(snapshotSheet, rows) {
   if (lastRow > 1) {
     snapshotSheet.getRange(2, 1, lastRow - 1, SNAPSHOT_HEADER.length).clearContent();
   }
+  // Keeps older snapshot sheets' header in step with SNAPSHOT_HEADER (new trailing columns).
+  snapshotSheet.getRange(1, 1, 1, SNAPSHOT_HEADER.length).setValues([SNAPSHOT_HEADER]);
   if (rows.length === 0) return;
 
   var values = rows.map(function (r) {
-    return [r.pjid, r.acReg, r.acCheck, r.from, r.to, r.station, r.assignedPerson || "", r.fromDayCol];
+    return [r.pjid, r.acReg, r.acCheck, r.from, r.to, r.station, r.assignedPerson || "", r.fromDayCol, r.regCellText || ""];
   });
   snapshotSheet.getRange(2, 1, values.length, SNAPSHOT_HEADER.length).setValues(values);
 }

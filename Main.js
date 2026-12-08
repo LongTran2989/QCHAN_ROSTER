@@ -103,6 +103,13 @@ function doPublishAsNewRevision() {
     var newCleanName = `${currentName.slice(0, 5)} ${newRevision}`;
     sheet.setName(newCleanName);
 
+    // The snapshot is keyed by sheet name: carry it over so the next update still knows what it
+    // drew (assignee edits/clears in the AC REG cells, and changed-WP highlighting).
+    var oldSnapshot = ss.getSheetByName(CONFIG.SNAPSHOT_SHEET_PREFIX + currentName);
+    if (oldSnapshot && !ss.getSheetByName(CONFIG.SNAPSHOT_SHEET_PREFIX + newCleanName)) {
+      oldSnapshot.setName(CONFIG.SNAPSHOT_SHEET_PREFIX + newCleanName);
+    }
+
     var recipientList = getEmailRecipients();
     var emailed = false;
     if (recipientList) {

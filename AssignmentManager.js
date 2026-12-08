@@ -1,146 +1,83 @@
 /**
- * Backend for the "Assign Personnel" sidebar: looks up WP rows by PJID (no bookmark,
- * so it stays correct regardless of gaps between the Normal/STO blocks), and applies
- * assignments directly to the sheet + snapshot + change log.
+ * Personnel assignment = free text typed after the reg in the AC REG cell (column B) of a
+ * Normal / Other / STO row, e.g. "VN-A321 Long/Hung". On every "Update A/C Schedules" the
+ * text is harvested by PJID (column AL) before the redraw and written back after it.
+ *
+ * The text is kept in one spreadsheet-wide hidden sheet keyed by PJID (not per roster sheet),
+ * so it survives a revision rename and carries over to the next month's sheet for WPs that
+ * span the month change. Parsing / edit-detection rules are in AssignmentText.js.
  */
+
+var ASSIGNMENTS_SHEET_NAME = "_Assignments";
+var ASSIGNMENTS_HEADER = ["PJID", "Assignee", "AC Reg", "Updated", "Sheet"];
 
 /**
- * Scans column 38 (PJID) over the WP-listing area and maps PJID -> current row number.
- * Only Normal/STO rows carry a PJID marker there (Phase Checks don't), so this
- * naturally scopes assignment to the rows that can carry an assignee.
- * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
- * @returns {Object<string, number>}
+ * @param {GoogleAppsScript.Spreadsheet.Spreadsheet} spreadsheet
+ * @returns {GoogleAppsScript.Spreadsheet.Sheet}
  */
-function findWPRowsByPJID(sheet) {
-  var startRow = CONFIG.ROSTER.LOWER_ROW + 3;
-  var numRows = CONFIG.LAYOUT.MAX_DRAW_ROWS;
-  var values = sheet.getRange(startRow, 38, numRows, 1).getValues();
+function ensureAssignmentsSheet(spreadsheet) {
+  var sheet = spreadsheet.getSheetByName(ASSIGNMENTS_SHEET_NAME);
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(ASSIGNMENTS_SHEET_NAME);
+    sheet.hideSheet();
+    sheet.getRange(1, 1, 1, ASSIGNMENTS_HEADER.length).setValues([ASSIGNMENTS_HEADER]).setFontWeight("bold");
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
 
+/**
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+ * @returns {Object<string, {assignee: string, acReg: string, updated: *, sheet: string}>} by PJID
+ */
+function readAssignments(sheet) {
   var map = {};
+  var lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return map;
+  var values = sheet.getRange(2, 1, lastRow - 1, ASSIGNMENTS_HEADER.length).getValues();
   for (var i = 0; i < values.length; i++) {
     var pjid = (values[i][0] + "").trim();
-    if (pjid !== "") {
-      map[pjid] = startRow + i;
-    }
+    if (pjid === "") continue;
+    map[pjid] = { assignee: values[i][1] + "", acReg: values[i][2] + "", updated: values[i][3], sheet: values[i][4] + "" };
   }
   return map;
 }
 
 /**
- * @returns {string[]} Non-empty names from the Personel info sheet, column B, row 2 down.
+ * Rewrites the whole store. A cleared assignment stays as an entry with an empty assignee so it
+ * isn't resurrected from an older snapshot.
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+ * @param {Object<string, {assignee: string, acReg: string, updated: *, sheet: string}>} map
  */
-function getPersonnelNames() {
-  var sp = SpreadsheetApp.getActive();
-  var sheet = sp.getSheetByName(CONFIG.PERSONNEL_SHEET.NAME);
-  if (!sheet) return [];
-
+function writeAssignments(sheet, map) {
   var lastRow = sheet.getLastRow();
-  if (lastRow < CONFIG.PERSONNEL_SHEET.START_ROW) return [];
-
-  var count = lastRow - CONFIG.PERSONNEL_SHEET.START_ROW + 1;
-  var values = sheet.getRange(CONFIG.PERSONNEL_SHEET.START_ROW, CONFIG.PERSONNEL_SHEET.NAME_COL, count, 1).getValues();
-
-  var names = [];
-  for (var i = 0; i < values.length; i++) {
-    var name = (values[i][0] + "").trim();
-    if (name !== "") names.push(name);
-  }
-  return names;
-}
-
-/**
- * Data for the sidebar: this sheet's assignable WPs (from the snapshot, cross-referenced
- * against which PJIDs currently have a row) plus the personnel dropdown list.
- */
-function getAssignmentSidebarData() {
-  var sp = SpreadsheetApp.getActive();
-  var currentSheet = sp.getActiveSheet();
-
-  var pjidToRow = findWPRowsByPJID(currentSheet);
-  var snapshotSheet = ensureSnapshotSheet(sp, currentSheet.getName());
-  var snapshotByPjid = {};
-  readSnapshot(snapshotSheet).forEach(function (r) { snapshotByPjid[r.pjid] = r; });
-
-  var wps = Object.keys(pjidToRow).map(function (pjid) {
-    var snap = snapshotByPjid[pjid];
-    return {
-      pjid: pjid,
-      acReg: snap ? snap.acReg : "",
-      acCheck: snap ? snap.acCheck : "",
-      fromDisplay: snap ? formatBangkokTime(new Date(snap.from)) : "",
-      sortKey: snap ? snap.from : 0,
-      assignedPerson: snap ? snap.assignedPerson : ""
-    };
+  if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, ASSIGNMENTS_HEADER.length).clearContent();
+  var values = Object.keys(map).map(function (pjid) {
+    var e = map[pjid];
+    return [pjid, e.assignee, e.acReg, e.updated, e.sheet];
   });
-
-  wps.sort(function (a, b) { return a.sortKey - b.sortKey; });
-
-  return {
-    sheetName: currentSheet.getName(),
-    wps: wps,
-    personnel: getPersonnelNames()
-  };
+  if (values.length === 0) return;
+  var range = sheet.getRange(2, 1, values.length, ASSIGNMENTS_HEADER.length);
+  range.setNumberFormat("@"); // keep PJIDs / free text exactly as typed (no date/number coercion)
+  sheet.getRange(2, 4, values.length, 1).setNumberFormat("dd/MM/yyyy HH:mm");
+  range.setValues(values);
 }
 
 /**
- * Writes personName as the Assigned Person for the given WP: the live grid cell, the
- * snapshot (so it survives the next redraw), and a Change Log entry if it actually changed.
- * @param {string} pjid
- * @param {string} personName - "" to unassign.
+ * Reads what is currently in the AC REG cells, keyed by the PJID on the same row.
+ * Phase rows carry no PJID in column AL, so they are naturally left out.
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
+ * @returns {Object<string, string>} PJID -> column-B text
  */
-function applyAssignment(pjid, personName) {
-  var sp = SpreadsheetApp.getActive();
-  var currentSheet = sp.getActiveSheet();
-
-  var pjidToRow = findWPRowsByPJID(currentSheet);
-  var row = pjidToRow[pjid];
-  if (!row) {
-    throw new Error("Could not find a row for PJID " + pjid + " on '" + currentSheet.getName() + "'. Try running Update A/C Schedules again.");
+function harvestRegCellsByPJID(sheet) {
+  var startRow = CONFIG.ROSTER.LOWER_ROW + 3;
+  var numRows = CONFIG.LAYOUT.MAX_DRAW_ROWS;
+  var regValues = sheet.getRange(startRow, CONFIG.ROSTER.LEFT_COL - 1, numRows, 1).getDisplayValues();
+  var pjidValues = sheet.getRange(startRow, 38, numRows, 1).getDisplayValues();
+  var map = {};
+  for (var i = 0; i < numRows; i++) {
+    var pjid = (pjidValues[i][0] + "").trim();
+    if (pjid !== "") map[pjid] = regValues[i][0] + "";
   }
-
-  var snapshotSheet = ensureSnapshotSheet(sp, currentSheet.getName());
-  var snapshotRows = readSnapshot(snapshotSheet);
-
-  var targetRow = null;
-  for (var i = 0; i < snapshotRows.length; i++) {
-    if (snapshotRows[i].pjid === pjid) {
-      targetRow = snapshotRows[i];
-      break;
-    }
-  }
-  if (!targetRow) {
-    throw new Error("No snapshot entry for PJID " + pjid + ". Try running Update A/C Schedules again.");
-  }
-
-  var oldPerson = targetRow.assignedPerson || "";
-  var newPerson = personName || "";
-  targetRow.assignedPerson = newPerson;
-  writeSnapshot(snapshotSheet, snapshotRows);
-
-  // The check label lives at "[star ][REG ]AC_CHECK[ moon][ middot ShortName]".
-  var labelCol = CONFIG.ROSTER.LEFT_COL - 1 + targetRow.fromDayCol;
-  var labelCell = currentSheet.getRange(row, labelCol);
-  var shortName = newPerson ? toInitialsWithFirstName(newPerson) : "";
-  // Single-line label: rewrite only the " · Name" part; keep the row at its fixed height.
-  labelCell.setValue(setLabelAssignee(labelCell.getValue() + "", shortName)).setWrapStrategy(SpreadsheetApp.WrapStrategy.OVERFLOW);
-  currentSheet.setRowHeights(row, 1, CONFIG.LAYOUT.ROW_HEIGHT);
-
-  if (oldPerson !== newPerson) {
-    var changeLogSheet = ensureChangeLogSheet(sp);
-    var timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm");
-    var user = Session.getActiveUser().getEmail();
-    appendChangeLogEntries(changeLogSheet, [
-      buildAssignmentChangeLogRow(timestamp, user, currentSheet.getName(), pjid, targetRow.acReg, targetRow.acCheck, oldPerson, newPerson)
-    ]);
-  }
-
-  return { pjid: pjid, assignedPerson: newPerson };
-}
-
-/**
- * Opens the Assign Personnel sidebar. Wired to the QC HAN menu in Main.js.
- */
-function showAssignmentSidebar() {
-  var html = HtmlService.createHtmlOutputFromFile("AssignmentSidebar").setTitle("Assign Personnel");
-  SpreadsheetApp.getUi().showSidebar(html);
+  return map;
 }
