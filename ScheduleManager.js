@@ -178,6 +178,7 @@ function runUpdateACSchedules() {
         cellText: regCellsByPjid[pjid],
         drawnText: previous ? previous.regCellText : "",
         drawnReg: previous ? previous.acReg : acReg,
+        reg: acReg,
         stored: stored ? stored.assignee : undefined,
         legacy: previous ? previous.assignedPerson : ""
       });
@@ -278,16 +279,16 @@ function runUpdateACSchedules() {
       stoCount: filteredDataSTO.length
     });
 
-    // USER FEEDBACK: Assure clean slate format over drawing area. Sized from the layout so a tall
-    // layout never leaves stale content/format behind; refuse (before touching the sheet) if the
-    // layout would outgrow the rows the sidebar scans for PJIDs (findWPRowsByPJID).
+    // USER FEEDBACK: Assure clean slate format over drawing area. Always the full supported height, so
+    // a taller previous layout never leaves stale content/PJIDs behind; refuse (before touching the
+    // sheet) if this layout would outgrow the rows scanned for PJIDs (harvestRegCellsByPJID).
     var drawStartRow = CONFIG.ROSTER.LOWER_ROW + 3;
     var rowsNeeded = layout.lastRow - drawStartRow + 1;
     if (rowsNeeded > CONFIG.LAYOUT.MAX_DRAW_ROWS) {
       throw new Error("The schedule needs " + rowsNeeded + " rows below the roster but at most " +
         CONFIG.LAYOUT.MAX_DRAW_ROWS + " are supported. Roster was not changed.");
     }
-    var areaToClear = currentSheet.getRange(drawStartRow, CONFIG.ROSTER.LEFT_COL - 1, Math.max(200, rowsNeeded), 33 + 7);
+    var areaToClear = currentSheet.getRange(drawStartRow, CONFIG.ROSTER.LEFT_COL - 1, CONFIG.LAYOUT.MAX_DRAW_ROWS, 33 + 7);
     areaToClear.clearContent();
     areaToClear.clearFormat();
     areaToClear.clearNote();

@@ -115,6 +115,7 @@
       color: var(--ok-text);
     }
     .status.err {
+      white-space: pre-line;
       display: block;
       background: var(--err-bg);
       color: var(--err-text);
@@ -190,9 +191,11 @@
   </div>
 
   <script>
-    function showStatus(el, ok, html) {
+    function showStatus(el, ok, message) {
       el.className = 'status ' + (ok ? 'ok' : 'err');
-      el.innerHTML = html;
+      // Errors can quote cells from the external Excel file, so they are never parsed as HTML.
+      if (ok) el.innerHTML = message;
+      else el.textContent = message;
     }
 
     function withButton(btn, fn) {

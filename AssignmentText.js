@@ -41,16 +41,19 @@ function buildRegCellText(regLabel, assignee) {
 
 /**
  * Decides the assignee for one WP before a redraw.
- * @param {{cellText: (string|undefined), drawnText: string, drawnReg: string, stored: (string|undefined), legacy: string}} opts
+ * @param {{cellText: (string|undefined), drawnText: string, drawnReg: string, reg: (string|undefined), stored: (string|undefined), legacy: string}} opts
  *   cellText: column-B text found on the sheet now (undefined if the WP has no row there);
  *   drawnText: what the last run wrote into that cell ("" if unknown, e.g. an older snapshot);
- *   drawnReg: reg the cell was drawn with; stored: value in the PJID store (undefined if none);
+ *   drawnReg: reg the cell was drawn with; reg: reg it will be drawn with now; stored: value in the
+ *   PJID store (undefined if none);
  *   legacy: assignedPerson from the sheet's snapshot (sidebar-era names), used if nothing is stored.
  * @returns {{assignee: string, edited: boolean}} edited = the user changed the cell since the last run
  */
 function resolveAssignee(opts) {
   var current = opts.stored !== undefined ? String(opts.stored) : String(opts.legacy || "");
-  if (opts.cellText === undefined) return { assignee: current, edited: false };
+  // A name saved while the reg was blank may start with the reg now drawn in front of it.
+  var withoutReg = function (s) { return opts.reg ? extractAssigneeText(s, opts.reg) : s; };
+  if (opts.cellText === undefined) return { assignee: withoutReg(current), edited: false };
 
   var typed = extractAssigneeText(opts.cellText, opts.drawnReg);
   var norm = function (s) { return String(s == null ? "" : s).replace(/\s+/g, " ").trim(); };
@@ -58,7 +61,9 @@ function resolveAssignee(opts) {
     ? norm(opts.cellText) !== norm(opts.drawnText)
     : typed !== "" && typed !== current; // no record of what was drawn: only a non-empty, different text counts
 
-  return edited ? { assignee: typed, edited: typed !== current } : { assignee: current, edited: false };
+  return edited
+    ? { assignee: withoutReg(typed), edited: typed !== current }
+    : { assignee: withoutReg(current), edited: false };
 }
 
 if (typeof module !== "undefined" && module.exports) {
