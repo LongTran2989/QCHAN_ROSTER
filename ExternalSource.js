@@ -89,11 +89,71 @@ var RAW_HEADERS = {
   START_DATE: "Start Date", START_TIME: "Start Time", END_DATE: "End Date", END_TIME: "End Time"
 };
 
+/** Stations the sync draws (see the filter in ScheduleManager.js): their rows must all be readable. */
+var SYNC_STATIONS = ["HAN", "L-HAN"];
+
+/** Most work packages named in the "can't be read" error. */
+var MAX_LISTED_PROBLEMS = 10;
+
+/** "dd-mm-yy" (or "dd-mm-yyyy", "/" or "." separated) text, the way dates are typed in the export. */
+function parseDayFirstText(text) {
+  var m = String(text).trim().match(/^(\d{1,2})([-\/.])(\d{1,2})\2(\d{2}|\d{4})$/);
+  return m ? { y: m[4].length === 2 ? 2000 + +m[4] : +m[4], m: +m[3], d: +m[1] } : null;
+}
+
+/**
+ * True when the workbook was filled by pasting dd-mm-yy values into an mm-dd-yy Excel: days 13-31
+ * can't be a month, so they stay text, while days 1-12 silently become real dates with day and
+ * month swapped. A dd-mm-yy text with a day above 12 is the evidence.
+ */
+function hasDayFirstText(rows, dateColumns) {
+  return rows.some(function (r) {
+    return dateColumns.some(function (c) {
+      var p = typeof r[c] === "string" ? parseDayFirstText(r[c]) : null;
+      return !!p && p.d > 12 && p.m <= 12;
+    });
+  });
+}
+
+/**
+ * @param {*} cell Date, or "dd-mm-yy" / "yyyy-mm-dd" text
+ * @param {boolean} swapped real date cells hold day and month the wrong way round (see hasDayFirstText)
+ * @returns {{y: number, m: number, d: number}|null} null when the value can't be trusted
+ */
+function readDate(cell, swapped, fmt) {
+  var isDate = cell instanceof Date;
+  var text = isDate ? fmt(cell, "yyyy-MM-dd") : String(cell).trim();
+  var iso = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[ T])/);
+  var p = iso ? { y: +iso[1], m: +iso[2], d: +iso[3] } : parseDayFirstText(text);
+  if (!p) return null;
+  if (isDate && swapped) {
+    if (p.d > 12) return null; // can't be a swapped date, so we don't know what it means
+    p = { y: p.y, m: p.d, d: p.m };
+  }
+  var check = new Date(Date.UTC(p.y, p.m - 1, p.d));
+  return check.getUTCMonth() === p.m - 1 && check.getUTCDate() === p.d ? p : null;
+}
+
+/** @returns {{h: number, min: number}|null} from a time cell or 24-hour "H:mm[:ss]" text */
+function readTime(cell, fmt) {
+  var text = cell instanceof Date ? fmt(cell, "HH:mm") : String(cell).trim();
+  var m = text.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  return m && +m[1] < 24 && +m[2] < 60 ? { h: +m[1], min: +m[2] } : null;
+}
+
+/** Why a date/time cell was rejected, for the error message. */
+function describeBadCell(header, cell, fmt) {
+  if (cell === "" || cell == null) return header + " is blank";
+  var shown = cell instanceof Date ? fmt(cell, /Time/.test(header) ? "HH:mm" : "yyyy-MM-dd") : String(cell);
+  return header + " '" + shown + "' is not readable";
+}
+
 /**
  * Converts the raw AMOS export into the 9-column schedule layout the sync reads
  * (see SCHEDULE_INDEX in ScheduleManager.js): [AC_TYPE, AC_REG, AC_CHECK, FROM, TO, TAT,
  * STATION, NOTE, PJID]. Columns are found by header name so reordering doesn't break it.
  * FROM/TO are naive UTC Dates: the export's date + time wall-clock (which is UTC) read as UTC.
+ * Throws, naming the work packages, if any row at a synced station can't be read reliably.
  * @param {Array<Array>} values 2D values of the RAW tab (first row = headers).
  * @param {function(Date,string):string} fmt formats a Date's wall clock in the sheet's zone
  *   ("yyyy-MM-dd" / "HH:mm"); in Apps Script: function (d, p) { return Utilities.formatDate(d, tz, p); }
@@ -110,26 +170,60 @@ function convertRawToSchedule(values, fmt) {
     col[k] = idx;
   });
 
-  function wallClock(dateCell, timeCell) {
-    var d = dateCell instanceof Date ? fmt(dateCell, "yyyy-MM-dd") : String(dateCell).trim();
-    var t = timeCell instanceof Date ? fmt(timeCell, "HH:mm") : String(timeCell).trim();
-    var dm = d.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    var tm = t.match(/^(\d{1,2}):(\d{2})/);
-    if (!dm || !tm) return "";
-    return new Date(Date.UTC(+dm[1], +dm[2] - 1, +dm[3], +tm[1], +tm[2]));
+  var rows = values.slice(1);
+  var swapped = hasDayFirstText(rows, [col.START_DATE, col.END_DATE]);
+
+  /** Naive-UTC Date from a date cell + time cell; records why in `bad` and returns "" if it can't. */
+  function wallClock(r, dateKey, timeKey, bad) {
+    var date = readDate(r[col[dateKey]], swapped, fmt);
+    var time = readTime(r[col[timeKey]], fmt);
+    if (!date) bad.push(describeBadCell(RAW_HEADERS[dateKey], r[col[dateKey]], fmt));
+    if (!time) bad.push(describeBadCell(RAW_HEADERS[timeKey], r[col[timeKey]], fmt));
+    return date && time ? new Date(Date.UTC(date.y, date.m - 1, date.d, time.h, time.min)) : "";
   }
 
   var out = [["AC_TYPE", "AC_REG", "AC_CHECK", "FROM", "TO", "TAT", "STATION", "NOTE", "PJID"]];
-  for (var i = 1; i < values.length; i++) {
-    var r = values[i];
+  var problems = [];
+  rows.forEach(function (r) {
     var pjid = r[col.PJID];
-    if (pjid === "" || pjid == null) continue;
-    out.push([
-      r[col.AC_TYPE], r[col.AC_REG], r[col.AC_CHECK],
-      wallClock(r[col.START_DATE], r[col.START_TIME]),
-      wallClock(r[col.END_DATE], r[col.END_TIME]),
-      r[col.TAT], r[col.STATION], "", pjid
-    ]);
+    if (pjid === "" || pjid == null) return;
+
+    var bad = [];
+    var from = wallClock(r, "START_DATE", "START_TIME", bad);
+    var to = wallClock(r, "END_DATE", "END_TIME", bad);
+    var tat = r[col.TAT];
+    if (tat === "" || tat == null) bad.push(RAW_HEADERS.TAT + " is blank");
+    if (from && to) {
+      // Calendar days covered, start and end included: what TAT counts in the export.
+      var days = Math.floor(to.getTime() / 86400000) - Math.floor(from.getTime() / 86400000) + 1;
+      if (to < from) {
+        bad.push("ends before it starts");
+      } else if (swapped && Math.abs(days - Number(tat)) > 1) {
+        // One day of slack for overnight work; a swapped day/month is weeks out.
+        bad.push("dates cover " + days + " day(s) but TAT is " + tat);
+      }
+    }
+
+    var station = String(r[col.STATION]).trim().toUpperCase();
+    if (bad.length && SYNC_STATIONS.indexOf(station) !== -1) problems.push(pjid + ": " + bad.join(", "));
+
+    var reg = r[col.AC_REG];
+    if (reg === "" || reg == null) {
+      // The export leaves AC Reg. blank for D-A aircraft; their WP number starts with the reg.
+      var daReg = String(pjid).trim().toUpperCase().match(/^D-A[A-Z]{3}(?![A-Z0-9])/);
+      reg = daReg ? daReg[0] : "";
+    }
+
+    out.push([r[col.AC_TYPE], reg, r[col.AC_CHECK], from, to, tat, station, "", pjid]);
+  });
+
+  if (problems.length) {
+    var listed = problems.slice(0, MAX_LISTED_PROBLEMS);
+    if (problems.length > listed.length) listed.push("... and " + (problems.length - listed.length) + " more");
+    throw new Error("External source has " + problems.length + " HAN work package(s) that can't be read " +
+      "reliably. Roster was not changed.\n" + listed.join("\n") +
+      "\nIf dates are wrong in the Excel file, re-import the whole date column as dd-mm-yy: retyping only " +
+      "some cells can leave others with day and month swapped.");
   }
   return out;
 }

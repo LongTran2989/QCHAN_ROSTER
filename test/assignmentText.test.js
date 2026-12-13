@@ -97,6 +97,16 @@ test("resolve: whitespace-only differences are not an edit", function () {
   assert.deepStrictEqual(r, { assignee: "Long", edited: false });
 });
 
+test("resolve: a saved name that starts with the reg now drawn is not repeated", function () {
+  var r = m.resolveAssignee({ cellText: "D-AIXT Long", drawnText: "D-AIXT Long", drawnReg: "", reg: "D-AIXT", stored: "D-AIXT Long", legacy: "" });
+  assert.deepStrictEqual(r, { assignee: "Long", edited: false });
+});
+
+test("resolve: a newly typed cell that repeats a derived reg is stripped", function () {
+  var r = m.resolveAssignee({ cellText: "D-AIXT Hung", drawnText: "x", drawnReg: "", reg: "D-AIXT", stored: "", legacy: "" });
+  assert.deepStrictEqual(r, { assignee: "Hung", edited: true });
+});
+
 console.log(passed + " passed, " + failed.length + " failed");
 failed.forEach(function (f) { console.log("FAIL: " + f.name + "\n  " + f.error.message); });
 if (failed.length > 0) process.exit(1);

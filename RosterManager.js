@@ -153,7 +153,13 @@ function doUpdatePublicRoster() {
     
     public_roster_sh.setName(active_roster_sh_name)
     // Wipe extra details outside typical domain
-    public_roster_sh.getRange(43, 1, 100, 300).clear()
+    // To the last row: the A/C schedule below the roster (with assignee names) has no fixed height.
+    var extraRows = public_roster_sh.getMaxRows() - 42
+    if (extraRows > 0) {
+      var extra = public_roster_sh.getRange(43, 1, extraRows, public_roster_sh.getMaxColumns())
+      extra.clear()
+      extra.clearNote()
+    }
     
     // Create view restriction window:
     var range = public_roster_sh.getRange("C4:AG42")

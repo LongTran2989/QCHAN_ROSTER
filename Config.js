@@ -70,7 +70,8 @@ const CONFIG = {
   // Fixed row height (px) for schedule rows so long labels never make short checks tall
   LAYOUT: {
     ROW_HEIGHT: 21,
-    // Max rows below the roster the schedule may occupy; also how far findWPRowsByPJID scans for PJIDs.
+    // Max rows below the roster the schedule may occupy: all of them are cleared on each update and
+    // scanned for PJIDs by harvestRegCellsByPJID.
     MAX_DRAW_ROWS: 250
   }
 };

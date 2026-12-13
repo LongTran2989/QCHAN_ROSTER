@@ -33,4 +33,81 @@ assert.strictEqual(conv[1][5], 1);               // TAT
 assert.strictEqual(conv[1][6], "HAN");           // STATION
 assert.strictEqual(conv[1][8], "A356-051226-CHK-EQ03"); // PJID
 assert.throws(function () { m.convertRawToSchedule([["AC Type"]], fmt); }, /missing column/);
+// --- Mixed date cells (dd-mm-yy values pasted into an mm-dd-yy workbook) ---
+var time = function (h, m) { return new Date(Date.UTC(1899, 11, 30, h, m || 0)); };
+var day = function (y, m, d) { return new Date(Date.UTC(y, m - 1, d)); };
+// One export row; `o` overrides cells by header name.
+function wp(pjid, o) {
+  var cells = {
+    "AC Type": "32S", "AC Model": "A321", "AC Reg.": "A507", "WP No.": pjid, "WP Desc.": "EQ04",
+    "Start Date": "15-12-26", "Start Time": time(12), "End Date": "15-12-26", "End Time": time(22),
+    "Station": "HAN", "TAT": 1
+  };
+  Object.keys(o || {}).forEach(function (k) { cells[k] = o[k]; });
+  return hdr.map(function (h) { return cells[h] === undefined ? "" : cells[h]; });
+}
+function convert() { return m.convertRawToSchedule([hdr].concat([].slice.call(arguments)), fmt).slice(1); }
+function fromTo(r) { return r[3].toISOString() + " " + r[4].toISOString(); }
+function fails(rows, pattern) {
+  assert.throws(function () { convert.apply(null, rows); }, pattern);
+}
+// A row whose text date (day > 12) shows the workbook mis-read its dates.
+var evidence = wp("EVIDENCE");
+
+// Text dates are dd-mm-yy
+assert.strictEqual(fromTo(convert(wp("A507-131226-CHK-EQ04"))[0]), "2026-12-15T12:00:00.000Z 2026-12-15T22:00:00.000Z");
+
+// In such a workbook the real date cells have day and month swapped: 9 Feb 2027 was stored as 2 Sep
+var swapped = wp("A625-030227-CHK-EQ04", { "Start Date": day(2027, 9, 2), "End Date": day(2027, 9, 2) });
+assert.strictEqual(fromTo(convert(evidence, swapped)[1]), "2027-02-09T12:00:00.000Z 2027-02-09T22:00:00.000Z");
+// ... also when the only text date sits in a row the sync does not draw (another station)
+assert.strictEqual(fromTo(convert(wp("SGN1", { "Station": "SGN" }), swapped)[1]), "2027-02-09T12:00:00.000Z 2027-02-09T22:00:00.000Z");
+// ... and across one text end and one real end
+assert.strictEqual(fromTo(convert(wp("A1", { "Start Date": day(2026, 12, 12), "End Date": "13-12-26", "TAT": 2 }))[0]),
+  "2026-12-12T12:00:00.000Z 2026-12-13T22:00:00.000Z");
+
+// A workbook with no dd-mm-yy text is left as stored, and TAT is not used to second-guess it
+assert.strictEqual(fromTo(convert(wp("A2", { "Start Date": day(2027, 9, 2), "End Date": day(2027, 9, 2), "TAT": 5 }))[0]),
+  "2027-09-02T12:00:00.000Z 2027-09-02T22:00:00.000Z");
+
+// Rows the sync would draw must never disappear silently
+fails([wp("BAD-DATE", { "Start Date": "15 Dec 26" })], /BAD-DATE: Start Date '15 Dec 26' is not readable/);
+// The same day-first order with other separators is read, and is the same evidence of swapped dates
+["15/12/26", "15.12.2026"].forEach(function (text) {
+  var rows = convert(wp("SEP", { "Start Date": text, "End Date": text }), swapped);
+  assert.strictEqual(fromTo(rows[0]), "2026-12-15T12:00:00.000Z 2026-12-15T22:00:00.000Z");
+  assert.strictEqual(fromTo(rows[1]), "2027-02-09T12:00:00.000Z 2027-02-09T22:00:00.000Z");
+});
+// An overnight job counted as TAT 1 is one day off, not a swapped date
+assert.strictEqual(convert(evidence, wp("NIGHT", { "Start Time": time(22), "End Date": "16-12-26", "End Time": time(6) })).length, 2);
+fails([wp("BAD-CAL", { "End Date": "31-02-27" })], /BAD-CAL: End Date '31-02-27' is not readable/);
+fails([wp("NO-DATE", { "Start Date": "" })], /NO-DATE: Start Date is blank/);
+fails([wp("PM-TIME", { "Start Time": "10:00 PM" })], /PM-TIME: Start Time '10:00 PM' is not readable/);
+fails([wp("NO-TAT", { "TAT": "" })], /NO-TAT: TAT is blank/);
+fails([wp("L-LINE", { "Station": "L-HAN", "TAT": "" })], /L-LINE: TAT is blank/);
+fails([wp("BACKWARDS", { "End Date": "14-12-26" })], /BACKWARDS: ends before it starts/);
+assert.strictEqual(fromTo(convert(wp("TXT-TIME", { "Start Time": "9:05" }))[0]), "2026-12-15T09:05:00.000Z 2026-12-15T22:00:00.000Z");
+// A real date with day > 12 cannot be a swapped one, so its meaning is unknown
+fails([evidence, wp("ODD-ONE", { "Start Date": day(2026, 12, 14) })], /ODD-ONE: Start Date '2026-12-14' is not readable/);
+// In a swapped workbook the dates must agree with TAT (catches a cell someone corrected by hand)
+fails([evidence, wp("HAND-FIX", { "Start Date": day(2026, 12, 1), "End Date": day(2026, 12, 1), "TAT": 3 })],
+  /HAND-FIX: dates cover 1 day\(s\) but TAT is 3/);
+// Every problem is named, the list is capped
+var many = [];
+for (var n = 1; n <= 13; n++) many.push(wp("WP" + n, { "TAT": "" }));
+fails(many, /13 HAN work package\(s\)[\s\S]*Roster was not changed[\s\S]*WP10: TAT is blank\n\.\.\. and 3 more\n/);
+// Retyping only the listed cells would remove the evidence that other dates are swapped
+fails(many, /re-import the whole date column/);
+// Problems on stations the sync does not draw do not block it
+assert.strictEqual(convert(wp("SGN2", { "Station": "SGN", "Start Date": "?", "TAT": "" })).length, 1);
+
+// Station is compared exactly downstream, so tidy it here
+assert.strictEqual(convert(wp("A3", { "Station": " han " }))[0][6], "HAN");
+
+// D-A aircraft come with a blank AC Reg.; take it from the WP number
+assert.strictEqual(convert(wp("D-AIXT-290127-CHK-C01", { "AC Reg.": "" }))[0][1], "D-AIXT");
+assert.strictEqual(convert(wp("D-AIXQ_H-26", { "AC Reg.": "" }))[0][1], "D-AIXQ");
+assert.strictEqual(convert(wp(" d-aixt LINE-MCC", { "AC Reg.": "" }))[0][1], "D-AIXT");
+assert.strictEqual(convert(wp("D-AIXTRA-1", { "AC Reg.": "" }))[0][1], "");
+assert.strictEqual(convert(wp("COMP-101126-BASE-MCC", { "AC Reg.": "" }))[0][1], "");
 console.log("externalSource: all passed");
