@@ -72,7 +72,7 @@ const CONFIG = {
     ROW_HEIGHT: 21,
     // Max rows below the roster the schedule may occupy: all of them are cleared on each update and
     // scanned for PJIDs by harvestRegCellsByPJID.
-    MAX_DRAW_ROWS: 250
+    MAX_DRAW_ROWS: 500
   }
 };
 

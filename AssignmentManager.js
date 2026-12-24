@@ -63,6 +63,11 @@ function writeAssignments(sheet, map) {
   range.setValues(values);
 }
 
+/** Rows of the schedule drawing area that exist on this tab (at most MAX_DRAW_ROWS). */
+function drawAreaRowCount(sheet) {
+  return Math.min(CONFIG.LAYOUT.MAX_DRAW_ROWS, sheet.getMaxRows() - (CONFIG.ROSTER.LOWER_ROW + 3) + 1);
+}
+
 /**
  * Reads what is currently in the AC REG cells, keyed by the PJID on the same row.
  * Phase rows carry no PJID in column AL, so they are naturally left out.
@@ -71,7 +76,8 @@ function writeAssignments(sheet, map) {
  */
 function harvestRegCellsByPJID(sheet) {
   var startRow = CONFIG.ROSTER.LOWER_ROW + 3;
-  var numRows = CONFIG.LAYOUT.MAX_DRAW_ROWS;
+  var numRows = drawAreaRowCount(sheet);
+  if (numRows <= 0) return {};
   var regValues = sheet.getRange(startRow, CONFIG.ROSTER.LEFT_COL - 1, numRows, 1).getDisplayValues();
   var pjidValues = sheet.getRange(startRow, 38, numRows, 1).getDisplayValues();
   var map = {};

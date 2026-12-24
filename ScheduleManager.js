@@ -267,6 +267,11 @@ function runUpdateACSchedules() {
     filteredDataNormal.sort(compareByTypeThenStair);
     otherShort.sort(compareScheduleRows);
     filteredDataSTO.sort(compareScheduleRows);
+    // Starred (CHK) rows go on top of OTHER CHECKS so the rest can be folded as one group.
+    var isStarred = function (row) { return (row[SCHEDULE_INDEX.PJID] + "").indexOf("CHK") !== -1; };
+    var otherStarred = otherShort.filter(isStarred);
+    var otherUnstarred = otherShort.filter(function (row) { return !isStarred(row); });
+    otherShort = otherStarred.concat(otherUnstarred);
 
     // One row cursor decides every section's position (see ScheduleLayout.js), so blocks can't overlap.
     var phaseCols = phaseChk.map(function (row) { return CONFIG.ROSTER.LEFT_COL - 1 + row[SCHEDULE_INDEX.FROM]; });
@@ -281,14 +286,23 @@ function runUpdateACSchedules() {
 
     // USER FEEDBACK: Assure clean slate format over drawing area. Always the full supported height, so
     // a taller previous layout never leaves stale content/PJIDs behind; refuse (before touching the
-    // sheet) if this layout would outgrow the rows scanned for PJIDs (harvestRegCellsByPJID).
+    // sheet) if this layout would outgrow the limit or the rows the tab actually has.
     var drawStartRow = CONFIG.ROSTER.LOWER_ROW + 3;
     var rowsNeeded = layout.lastRow - drawStartRow + 1;
     if (rowsNeeded > CONFIG.LAYOUT.MAX_DRAW_ROWS) {
       throw new Error("The schedule needs " + rowsNeeded + " rows below the roster but at most " +
         CONFIG.LAYOUT.MAX_DRAW_ROWS + " are supported. Roster was not changed.");
     }
-    var areaToClear = currentSheet.getRange(drawStartRow, CONFIG.ROSTER.LEFT_COL - 1, CONFIG.LAYOUT.MAX_DRAW_ROWS, 33 + 7);
+    var drawRows = drawAreaRowCount(currentSheet);
+    if (rowsNeeded > drawRows) {
+      throw new Error("Tab '" + currentSheet.getName() + "' is too short for the schedule. Add at least " +
+        (layout.lastRow - currentSheet.getMaxRows()) + " rows at the bottom, then run the update again. " +
+        "Roster was not changed.");
+    }
+    var areaToClear = currentSheet.getRange(drawStartRow, CONFIG.ROSTER.LEFT_COL - 1, drawRows, 33 + 7);
+    // Drop last run's folds and unhide their rows, or folded rows would stay hidden under new content.
+    areaToClear.shiftRowGroupDepth(-8); // 8 = the deepest nesting Sheets allows
+    currentSheet.showRows(drawStartRow, drawRows);
     areaToClear.clearContent();
     areaToClear.clearFormat();
     areaToClear.clearNote();
@@ -361,6 +375,13 @@ function runUpdateACSchedules() {
         if (payload.note) cell.setNote(payload.note);
     }
     
+    // Fold the unstarred OTHER and STO rows by default (+/- toggle on the row above each group).
+    currentSheet.setRowGroupControlPosition(SpreadsheetApp.GroupControlTogglePosition.BEFORE);
+    if (otherUnstarred.length > 0) {
+      foldRows(currentSheet, layout.otherStartRow + otherStarred.length, otherUnstarred.length);
+    }
+    if (filteredDataSTO.length > 0) foldRows(currentSheet, layout.stoStartRow, filteredDataSTO.length);
+
     // Record who ran this update and when
     recordUpdateMetadata(currentSheet);
 
@@ -375,6 +396,12 @@ function runUpdateACSchedules() {
       var changeLogSheet = ensureChangeLogSheet(sp);
       appendChangeLogEntries(changeLogSheet, changeLogRows);
     }
+}
+
+/** Groups `count` rows from `startRow` and collapses the group. */
+function foldRows(sheet, startRow, count) {
+  sheet.getRange(startRow, 1, count, 1).shiftRowGroupDepth(1);
+  sheet.getRowGroup(startRow, 1).collapse();
 }
 
 /**
