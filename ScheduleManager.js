@@ -240,7 +240,10 @@ function runUpdateACSchedules() {
       if (isDAWP(filteredData_EA[i])) {
         filteredDataNormal.push(filteredData_EA[i]);
       } else if (eaPjid.indexOf("TOW") === -1 && eaPjid.indexOf("CHK") !== -1) {
-        phaseChk.push(filteredData_EA[i]);
+        // Drawn as one cell on the start day, so one that started before this month belongs only on
+        // the previous sheet (its FROM was clamped to the 1st above). It stays in the snapshot.
+        var phaseStart = bangkokDayStart(shiftInfoByRow.get(filteredData_EA[i]).fromBangkok);
+        if (phaseStart >= currentMonth_FirstDay) phaseChk.push(filteredData_EA[i]);
       } else {
         otherShort.push(filteredData_EA[i]);
       }
